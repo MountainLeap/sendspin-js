@@ -39,6 +39,11 @@ const DEFAULT_REQUIRED_LEAD_TIME_MS = 250;
 const DEFAULT_MIN_BUFFER_MS = 250;
 
 const PLAYER_COMMANDS = ["volume", "mute", "set_output_delay"] as const;
+// Commands that change a setting the client keeps. A client holding a pairing
+// record offers them only on paired sessions.
+const PAIRED_ONLY_PLAYER_COMMANDS: ReadonlySet<string> = new Set([
+  "set_output_delay",
+]);
 const AUDIO_CHUNK_TYPE = 4;
 
 type ClientStatePlayer = NonNullable<ClientState["payload"]["player"]>;
@@ -59,6 +64,12 @@ export interface MessageSender {
 export interface HelloContext {
   pairMethods(): SupportedPairMethods;
   unpairedAccess: boolean;
+  /**
+   * Whether this session may offer the commands a client offers only on
+   * paired sessions: true on a paired session, or when the client holds no
+   * pairing record.
+   */
+  offersPairedOnlyCommands(): boolean;
 }
 
 export interface ProtocolHandlerConfig {
@@ -410,6 +421,7 @@ export class ProtocolHandler {
         break;
 
       case "set_output_delay": {
+        if (!this.helloContext.offersPairedOnlyCommands()) return;
         const delay = playerCommand.output_delay_ms;
         if (typeof delay === "number" && isFinite(delay)) {
           const clamped = clampSyncDelayMs(delay);
@@ -524,6 +536,13 @@ export class ProtocolHandler {
     this.sender.sendControl(message);
   }
 
+  private supportedCommands(): ClientStatePlayer["supported_commands"] {
+    const offerPairedOnly = this.helloContext.offersPairedOnlyCommands();
+    return PLAYER_COMMANDS.filter(
+      (command) => offerPairedOnly || !PAIRED_ONLY_PLAYER_COMMANDS.has(command),
+    );
+  }
+
   private playerState(): ClientStatePlayer {
     let volume = this.stateManager.volume;
     let muted = this.stateManager.muted;
@@ -543,7 +562,7 @@ export class ProtocolHandler {
       output_delay_ms: clampSyncDelayMs(this.streamHandler.getSyncDelayMs()),
       required_lead_time_ms: this.requiredLeadTimeMs,
       min_buffer_ms: this.minBufferMs,
-      supported_commands: [...PLAYER_COMMANDS],
+      supported_commands: this.supportedCommands(),
     };
     if (this.formatPreference) state.format = this.formatPreference;
     return state;

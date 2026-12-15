@@ -178,6 +178,9 @@ export class SendspinCore implements StreamHandler {
     const helloContext = {
       pairMethods: () => this.pairing.supportedPairMethods(),
       unpairedAccess: config.unpairedAccess ?? true,
+      offersPairedOnlyCommands: () =>
+        this.handshakeInfo?.category === "long_term" ||
+        !this.pskStore.hasLongTerm(),
     };
 
     this.protocolHandler = new ProtocolHandler(

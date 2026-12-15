@@ -594,4 +594,110 @@ describe("SendspinCore encryption wiring", () => {
       pairing_psk: {},
     });
   });
+
+  describe("player supported_commands by session kind", () => {
+    const otherServerRecord = {
+      psk: base64urlEncode(new Uint8Array(32).fill(9)),
+      serverId: "some-other-server",
+    };
+
+    // Complete a handshake, optionally re-handshake to the long-term PSK, then
+    // activate the player and return the supported_commands it reports.
+    async function reportedCommands(
+      longTermPsks: { psk: string; serverId: string }[],
+      paired: boolean,
+    ): Promise<unknown> {
+      const ws = new MockWS();
+      const server = SUITES.chacha.generateKeypair();
+      const longTermPsk = new Uint8Array(32).fill(77);
+      const records = [...longTermPsks];
+      if (paired) {
+        records.push({
+          psk: base64urlEncode(longTermPsk),
+          serverId: base64urlEncode(server.publicKey),
+        });
+      }
+      const core = new SendspinCore({
+        webSocket: ws as unknown as WebSocket,
+        storage: memStorage(),
+        longTermPsks: records,
+      });
+      await core.connect();
+      const { serverSession, clientId, priorHash } = completeHandshake(
+        ws,
+        server,
+      );
+      let session = serverSession;
+      if (paired) {
+        session = rehandshakeTo(
+          ws,
+          serverSession,
+          priorHash,
+          server,
+          clientId,
+          longTermPsk,
+          "lt",
+        ).session;
+      }
+      // Frames sent under this session's keys, to be decrypted in order.
+      const start = binaryFrames(ws).length;
+      serverSend(ws, session, { type: "server/hello", payload: {} });
+      serverSend(ws, session, {
+        type: "server/activate",
+        payload: { activities: ["playback"], active_roles: ["player@v1"] },
+      });
+      // The player's state is held until the clock syncs: answer each probe of
+      // the time sync burst with a zero clock offset.
+      const states: { payload: { player: { supported_commands: unknown } } }[] =
+        [];
+      let next = start;
+      for (let round = 0; round < 20; round++) {
+        const frames = binaryFrames(ws);
+        if (next >= frames.length) break;
+        for (; next < frames.length; next++) {
+          const message = JSON.parse(
+            new TextDecoder().decode(session.decrypt(frames[next]).subarray(1)),
+          );
+          if (message.type === "client/state") states.push(message);
+          if (message.type === "client/time") {
+            const t1 = message.payload.client_transmitted;
+            serverSend(ws, session, {
+              type: "server/time",
+              payload: {
+                client_transmitted: t1,
+                server_received: t1 + 100,
+                server_transmitted: t1 + 200,
+              },
+            });
+          }
+        }
+      }
+      core.disconnect();
+      expect(states.length).toBeGreaterThan(0);
+      return states[states.length - 1].payload.player.supported_commands;
+    }
+
+    it("omits set_output_delay on an unpaired session when a pairing record is held", async () => {
+      expect(await reportedCommands([otherServerRecord], false)).toEqual([
+        "volume",
+        "mute",
+      ]);
+    });
+
+    it("lists set_output_delay on an unpaired session when no pairing record is held", async () => {
+      expect(await reportedCommands([], false)).toEqual([
+        "volume",
+        "mute",
+        "set_output_delay",
+      ]);
+    });
+
+    it("lists set_output_delay on a paired session", async () => {
+      expect(await reportedCommands([otherServerRecord], true)).toEqual([
+        "volume",
+        "mute",
+        "set_output_delay",
+      ]);
+    });
+  });
 });

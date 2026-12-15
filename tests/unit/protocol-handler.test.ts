@@ -20,6 +20,7 @@ function makeHelloContext(overrides: Partial<HelloContext> = {}): HelloContext {
   return {
     pairMethods: () => ({ pairing_psk: {} }),
     unpairedAccess: true,
+    offersPairedOnlyCommands: () => true,
     ...overrides,
   };
 }
@@ -287,6 +288,77 @@ describe("ProtocolHandler extra", () => {
     stateManager.clearAllIntervals();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  describe("paired-only commands", () => {
+    const delayCommand = {
+      type: "server/command",
+      payload: { player: { command: "set_output_delay", output_delay_ms: 40 } },
+    };
+    const advertised = (): unknown => {
+      const state = lastSent(send, "client/state")!;
+      return (state.payload as Record<string, Record<string, unknown>>).player
+        .supported_commands;
+    };
+
+    it("lists set_output_delay when the session may offer it", () => {
+      helloContext = makeHelloContext({ offersPairedOnlyCommands: () => true });
+      const handler = makeHandler();
+      activate(handler);
+
+      expect(advertised()).toEqual(["volume", "mute", "set_output_delay"]);
+    });
+
+    it("omits set_output_delay on an unpaired session of a client holding a pairing record", () => {
+      helloContext = makeHelloContext({
+        offersPairedOnlyCommands: () => false,
+      });
+      const handler = makeHandler();
+      activate(handler);
+
+      expect(advertised()).toEqual(["volume", "mute"]);
+    });
+
+    it("applies set_output_delay when the session may offer it", () => {
+      helloContext = makeHelloContext({ offersPairedOnlyCommands: () => true });
+      const handler = makeHandler();
+      activate(handler);
+
+      dispatch(handler, delayCommand);
+
+      expect(streamHandler.handleSyncDelayChange).toHaveBeenCalledWith(40);
+      expect(onDelayCommand).toHaveBeenCalledWith(40);
+    });
+
+    it("ignores set_output_delay on an unpaired session of a client holding a pairing record", () => {
+      helloContext = makeHelloContext({
+        offersPairedOnlyCommands: () => false,
+      });
+      const handler = makeHandler();
+      activate(handler);
+      send.mockClear();
+
+      dispatch(handler, delayCommand);
+
+      expect(streamHandler.handleSyncDelayChange).not.toHaveBeenCalled();
+      expect(onDelayCommand).not.toHaveBeenCalled();
+      expect(lastSent(send, "client/state")).toBeUndefined();
+    });
+
+    it("still applies volume on an unpaired session of a client holding a pairing record", () => {
+      helloContext = makeHelloContext({
+        offersPairedOnlyCommands: () => false,
+      });
+      const handler = makeHandler();
+      activate(handler);
+
+      dispatch(handler, {
+        type: "server/command",
+        payload: { player: { command: "volume", volume: 30 } },
+      });
+
+      expect(stateManager.volume).toBe(30);
+    });
   });
 
   describe("server/state metadata timing", () => {

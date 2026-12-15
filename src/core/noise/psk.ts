@@ -90,6 +90,14 @@ export class PskStore {
     return this.entries.get(id) ?? null;
   }
 
+  /** Whether any long-term PSK, i.e. a pairing record, is stored. */
+  hasLongTerm(): boolean {
+    for (const e of this.entries.values()) {
+      if (e.category === "long_term") return true;
+    }
+    return false;
+  }
+
   addLongTerm(psk: Uint8Array, serverId: string): PskEntry {
     const e: PskEntry = {
       psk,

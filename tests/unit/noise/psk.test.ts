@@ -26,6 +26,21 @@ describe("PskStore", () => {
     expect(new PskStore(s).lookup(pskId(psk))).toBeNull();
   });
 
+  it("reports whether it holds a pairing record", () => {
+    const s = memStorage();
+    const store = new PskStore(s);
+    store.getOrCreatePairingPsk();
+    expect(store.hasLongTerm()).toBe(false);
+
+    const psk = new Uint8Array(32).fill(5);
+    const entry = store.addLongTerm(psk, "S1");
+    expect(store.hasLongTerm()).toBe(true);
+    expect(new PskStore(s).hasLongTerm()).toBe(true);
+
+    store.removeByPskId(entry.pskId);
+    expect(store.hasLongTerm()).toBe(false);
+  });
+
   it("creates a stable pairing PSK and reloads records from storage", () => {
     const s = memStorage();
     const store = new PskStore(s);
